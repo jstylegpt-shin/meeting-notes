@@ -1,4 +1,4 @@
-// 회의노트: 열면 녹음 → 버튼으로 종료 → 화자 구분 대화 → 원문/간단/정밀 정리 → PDF·노션·Claude로 내보내기
+// 회의노트: 버튼으로 녹음 시작 → 버튼으로 종료 → 화자 구분 대화 → 원문/간단/정밀 정리 → PDF·노션·Claude로 내보내기
 const $ = (s) => document.querySelector(s);
 const SPEAKER_COLORS = ["#2f6fdb", "#d9822b", "#2e9d62", "#a24bd1", "#c23b6b", "#4a8a99", "#7a6a2f", "#5b5fc7"];
 const MODE_LABEL = { original: "텍스트 원문", brief: "간단 요약", detailed: "정밀 요약" };
@@ -8,7 +8,7 @@ const ls = {
   get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
   set: (k, v) => localStorage.setItem(k, JSON.stringify(v)),
 };
-let settings = { autoStart: true, keepAwake: true, notionToken: "", notionPage: "", ...ls.get("settings", {}) };
+let settings = { keepAwake: true, notionToken: "", notionPage: "", ...ls.get("settings", {}) };
 let meetings = ls.get("meetings", []);
 const saveMeetings = () => ls.set("meetings", meetings);
 // 회의 하나가 바뀌면 기기에 저장하고, 로그인돼 있으면 Supabase에도 저장합니다.
@@ -199,7 +199,7 @@ const active = {
   set: (v) => ls.set("activeRec", v),
   clear: () => localStorage.removeItem("activeRec"),
 };
-const RESUME_WINDOW_MS = 3 * 60 * 60 * 1000; // 3시간 안에 다시 열면 같은 회의로 이어서 녹음
+const RESUME_WINDOW_MS = 3 * 60 * 60 * 1000; // 3시간 안에 다시 열어 버튼을 누르면 같은 회의로 이어서 녹음
 
 // ---------- 공통 ----------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -365,13 +365,14 @@ $("#recoverBtn").addEventListener("click", async () => {
   if (!p) return;
   if (rec?.session === p.session) return;
   $("#recoverBanner").classList.add("hidden");
+  if (pendingResume?.session === p.session) { pendingResume = null; setIdle(); }
   const a = active.get();
   processSession(p.session, a?.session === p.session ? { recordedAt: new Date(a.startedAt).toISOString(), duration: a.elapsed } : { recordedAt: new Date(p.first).toISOString() });
 });
 $("#discardBtn").addEventListener("click", async () => {
   if (!confirm("저장된 녹음을 버릴까요? 되돌릴 수 없어요.")) return;
   for (const p of await checkRecovery()) await idb.clear(p.session);
-  if (!rec) active.clear();
+  if (!rec) { active.clear(); pendingResume = null; setIdle(); }
   checkRecovery();
 });
 
@@ -624,7 +625,6 @@ $("#homeBtn").addEventListener("click", () => { show("recView"); checkRecovery()
 // ---------- 설정 ----------
 function openSettings() {
   const f = $("#settingsForm");
-  f.autoStart.checked = settings.autoStart;
   f.keepAwake.checked = settings.keepAwake !== false;
   f.notionToken.value = settings.notionToken;
   f.notionPage.value = settings.notionPage;
@@ -642,7 +642,7 @@ $("#logoutBtn").addEventListener("click", async () => {
 $("#settings").addEventListener("close", () => {
   if ($("#settings").returnValue !== "ok") return;
   const f = $("#settingsForm");
-  settings = { autoStart: f.autoStart.checked, keepAwake: f.keepAwake.checked, notionToken: f.notionToken.value.trim(), notionPage: f.notionPage.value.trim() };
+  settings = { keepAwake: f.keepAwake.checked, notionToken: f.notionToken.value.trim(), notionPage: f.notionPage.value.trim() };
   ls.set("settings", settings);
   toast("저장했어요.");
 });
@@ -681,17 +681,19 @@ async function init() {
   const firstRun = !ls.get("consented", false);
   await firstRunConsent();
   if (firstRun) await showBatteryGuide();
-  if (sb && !session) await ensureLogin(); // 처음 한 번만 로그인하면 이후엔 바로 녹음
+  if (sb && !session) await ensureLogin(); // 처음 한 번만 로그인
 
   // 앱이 녹음 중에 끊겼다면: 3시간 안이면 같은 회의로 이어서 녹음, 아니면 복구 안내
   const a = active.get();
   const pending = await idb.sessions();
   const resumable = a && pending.some((p) => p.session === a.session) && Date.now() - a.lastAt < RESUME_WINDOW_MS;
-  if (resumable && (firstRun || settings.autoStart)) {
-    await startRecording({ session: a.session, part: (pending.find((p) => p.session === a.session).parts), elapsed: a.elapsed, startedAt: a.startedAt });
-  } else {
-    if (a && !resumable) active.clear();
-    if (firstRun || settings.autoStart) await startRecording();
+  // 녹음은 빨간 버튼을 눌러야 시작합니다. 끊긴 녹음이 있으면 버튼을 눌렀을 때 이어서 녹음합니다.
+  if (resumable) {
+    pendingResume = { session: a.session, part: (pending.find((p) => p.session === a.session).parts), elapsed: a.elapsed, startedAt: a.startedAt };
+    $("#recStatus").textContent = "끊긴 녹음이 있어요";
+    $("#recHint").textContent = "버튼을 누르면 끊긴 녹음에 이어서 녹음해요.";
+  } else if (a) {
+    active.clear();
   }
   checkRecovery();
 }
