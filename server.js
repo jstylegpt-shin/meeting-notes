@@ -10,6 +10,7 @@ import fs from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import ffmpegPath from "ffmpeg-static";
+import { createClient } from "@supabase/supabase-js";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -23,10 +24,43 @@ const app = express();
 app.use(express.json({ limit: "5mb" }));
 app.use(express.static(path.join(here, "public")));
 // 플로우차트 그리기 라이브러리를 직접 제공(외부 CDN 없이 동작)
+app.use("/vendor/supabase", express.static(path.join(here, "node_modules/@supabase/supabase-js/dist/umd"), { maxAge: "7d" }));
 app.use("/vendor/mermaid", express.static(path.join(here, "node_modules/mermaid/dist"), { maxAge: "30d" }));
 
 // 음성은 받아쓰기에만 쓰고 보관하지 않습니다(합치는 동안만 임시 파일, 직후 삭제).
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 300 * 1024 * 1024 } });
+
+// ---------- 로그인 (Supabase, 선택) ----------
+// SUPABASE_URL과 SUPABASE_ANON_KEY가 있으면 로그인한 사용자만 받아쓰기·분석을 쓸 수 있습니다.
+// 없으면 로그인 없이 각자 기기에만 저장하는 모드로 동작합니다(직접 설치해 쓰는 경우).
+const SUPABASE_URL = process.env.SUPABASE_URL || "";
+const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY || "";
+const supabase = SUPABASE_URL && SUPABASE_ANON_KEY
+  ? createClient(SUPABASE_URL, SUPABASE_ANON_KEY, { auth: { persistSession: false, autoRefreshToken: false } })
+  : null;
+const tokenCache = new Map(); // 토큰 확인 결과를 1분간 기억
+
+app.get("/api/config", (_req, res) => {
+  res.json({ supabaseUrl: supabase ? SUPABASE_URL : null, supabaseAnonKey: supabase ? SUPABASE_ANON_KEY : null });
+});
+
+async function requireUser(req, _res, next) {
+  if (!supabase) return next();
+  try {
+    const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+    if (!token) throw httpError(401, "로그인이 필요합니다.");
+    const hit = tokenCache.get(token);
+    if (hit && hit.until > Date.now()) { req.user = hit.user; return next(); }
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data?.user) throw httpError(401, "로그인이 만료됐습니다. 다시 로그인해 주세요.");
+    tokenCache.set(token, { user: data.user, until: Date.now() + 60_000 });
+    if (tokenCache.size > 5000) tokenCache.clear();
+    req.user = data.user;
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
 
 let anthropic = null;
 const getAnthropic = () => (anthropic ??= new Anthropic());
@@ -37,7 +71,7 @@ function httpError(status, message) {
 }
 
 // ---------- 1. 받아쓰기 + 화자 구분 (ElevenLabs Scribe) ----------
-app.post("/api/transcribe", upload.array("audio", 50), async (req, res, next) => {
+app.post("/api/transcribe", requireUser, upload.array("audio", 50), async (req, res, next) => {
   try {
     if (!req.files?.length) throw httpError(400, "audio 파일이 없습니다.");
     if (!process.env.ELEVENLABS_API_KEY) throw httpError(503, "서버에 ELEVENLABS_API_KEY가 설정되지 않았습니다.");
@@ -167,7 +201,7 @@ const SYSTEM_PROMPT = `당신은 회의 기록 분석가입니다. 음성인식�
 - tables: 대화에 나온 수치·항목·계산을 표로 정리합니다. 계산이 언급됐다면 계산식과 결과를 열로 넣으세요. 할 일 표(할 일/담당/기한)도 좋습니다. 1~3개.
 - 요청받지 않은 시각 자료는 만들지 마세요(flowchart는 null, charts와 tables는 빈 배열).`;
 
-app.post("/api/analyze", async (req, res, next) => {
+app.post("/api/analyze", requireUser, async (req, res, next) => {
   try {
     const { transcript, mode = "brief", options = {}, recordedAt } = req.body || {};
     if (!transcript || typeof transcript !== "string" || !transcript.trim()) throw httpError(400, "대화 내용이 비어 있습니다.");
@@ -205,7 +239,7 @@ app.post("/api/analyze", async (req, res, next) => {
 
 // ---------- 3. 노션으로 보내기 ----------
 // 사용자가 앱 설정에 넣은 노션 통합 토큰과 페이지로 보냅니다(서버에 저장하지 않음).
-app.post("/api/notion", async (req, res, next) => {
+app.post("/api/notion", requireUser, async (req, res, next) => {
   try {
     const { token, parentPageId, title, markdown } = req.body || {};
     if (!token || !parentPageId) throw httpError(400, "노션 토큰과 페이지 주소를 설정에서 입력해 주세요.");

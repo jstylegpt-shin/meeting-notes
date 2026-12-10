@@ -11,6 +11,135 @@ const ls = {
 let settings = { autoStart: true, keepAwake: true, notionToken: "", notionPage: "", ...ls.get("settings", {}) };
 let meetings = ls.get("meetings", []);
 const saveMeetings = () => ls.set("meetings", meetings);
+// 회의 하나가 바뀌면 기기에 저장하고, 로그인돼 있으면 Supabase에도 저장합니다.
+function saveMeeting(m) {
+  m.updatedAt = Date.now();
+  saveMeetings();
+  cloud.push(m);
+}
+function deleteMeeting(id) {
+  meetings = meetings.filter((m) => m.id !== id);
+  saveMeetings();
+  cloud.remove(id);
+}
+
+// ---------- 로그인과 회의록 동기화 (Supabase) ----------
+// 서버에 Supabase 설정이 없으면 로그인 없이 기기에만 저장합니다.
+let sb = null;
+let session = null;
+const cloud = {
+  async init() {
+    let cfg = {};
+    try { cfg = await (await fetch("/api/config")).json(); } catch {}
+    if (!cfg.supabaseUrl) return;
+    await loadScript("/vendor/supabase/supabase.js");
+    sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+    });
+    session = (await sb.auth.getSession()).data.session;
+    sb.auth.onAuthStateChange((event, s) => {
+      const wasOut = !session;
+      session = s;
+      renderAccount();
+      if (s && wasOut) cloud.pull();
+    });
+    renderAccount();
+    if (session) cloud.pull();
+  },
+  async token() {
+    if (!sb) return null;
+    return (await sb.auth.getSession()).data.session?.access_token || null;
+  },
+  toRow: (m) => ({
+    id: m.id, title: m.title || null, recorded_at: m.recordedAt, duration: m.duration || 0,
+    utterances: m.utterances, names: m.names || {}, analyses: m.analyses || {},
+  }),
+  fromRow: (r) => ({
+    id: r.id, title: r.title || undefined, recordedAt: r.recorded_at, duration: r.duration,
+    utterances: r.utterances || [], names: r.names || {}, analyses: r.analyses || {},
+    updatedAt: new Date(r.updated_at).getTime(),
+  }),
+  async push(m) {
+    if (!sb || !session) { m.unsynced = true; return saveMeetings(); }
+    const { error } = await sb.from("meetings").upsert(cloud.toRow(m));
+    m.unsynced = !!error;
+    saveMeetings();
+  },
+  async remove(id) {
+    if (!sb || !session) return;
+    await sb.from("meetings").delete().eq("id", id);
+  },
+  // 서버와 기기의 회의록을 합칩니다(더 최근에 바뀐 쪽을 씀). 기기에만 있는 건 올립니다.
+  async pull() {
+    if (!sb || !session) return;
+    const { data, error } = await sb.from("meetings").select("*").order("recorded_at", { ascending: false }).limit(500);
+    if (error) return;
+    const remote = new Map(data.map((r) => [r.id, cloud.fromRow(r)]));
+    const merged = new Map();
+    for (const m of meetings) {
+      const r = remote.get(m.id);
+      if (!r) { merged.set(m.id, m); await cloud.push(m); }
+      else merged.set(m.id, (m.updatedAt || 0) > (r.updatedAt || 0) && m.unsynced ? m : r);
+    }
+    for (const [id, r] of remote) if (!merged.has(id)) merged.set(id, r);
+    meetings = [...merged.values()].sort((a, b) => new Date(b.recordedAt) - new Date(a.recordedAt));
+    for (const m of meetings) if (m.unsynced && remote.has(m.id)) await cloud.push(m);
+    saveMeetings();
+    if (!$("#historyView").classList.contains("hidden")) renderHistory();
+  },
+};
+
+function loadScript(src) {
+  return new Promise((ok, fail) => {
+    const s = document.createElement("script");
+    s.src = src; s.onload = ok; s.onerror = fail;
+    document.head.appendChild(s);
+  });
+}
+
+// 이메일로 받은 6자리 코드(또는 메일의 링크)로 로그인합니다.
+function ensureLogin({ allowLater = true } = {}) {
+  if (!sb || session) return Promise.resolve(true);
+  const dlg = $("#loginDlg");
+  $("#loginStep1").classList.remove("hidden");
+  $("#loginStep2").classList.add("hidden");
+  $("#loginLater").classList.toggle("hidden", !allowLater);
+  $("#loginMsg").textContent = "";
+  dlg.showModal();
+  return new Promise((ok) => {
+    const done = (v) => { dlg.close(); ok(v); };
+    $("#loginSend").onclick = async () => {
+      const email = $("#loginEmail").value.trim();
+      if (!/^\S+@\S+\.\S+$/.test(email)) return ($("#loginMsg").textContent = "이메일 주소를 확인해 주세요.");
+      $("#loginSend").disabled = true;
+      const { error } = await sb.auth.signInWithOtp({ email, options: { emailRedirectTo: location.origin } });
+      $("#loginSend").disabled = false;
+      if (error) return ($("#loginMsg").textContent = `보내지 못했어요: ${error.message}`);
+      $("#loginStep1").classList.add("hidden");
+      $("#loginStep2").classList.remove("hidden");
+      $("#loginMsg").textContent = `${email}로 메일을 보냈어요. 메일의 6자리 코드를 넣거나 링크를 눌러 주세요.`;
+      $("#loginCode").focus();
+    };
+    $("#loginVerify").onclick = async () => {
+      const { error } = await sb.auth.verifyOtp({ email: $("#loginEmail").value.trim(), token: $("#loginCode").value.trim(), type: "email" });
+      if (error) return ($("#loginMsg").textContent = "코드가 맞지 않거나 만료됐어요.");
+      done(true);
+    };
+    $("#loginLater").onclick = () => done(false);
+    dlg.addEventListener("cancel", (e) => e.preventDefault(), { once: true });
+    // 다른 탭에서 메일 링크로 로그인한 경우
+    const t = setInterval(() => { if (session) { clearInterval(t); done(true); } else if (!dlg.open) clearInterval(t); }, 1000);
+  });
+}
+
+function renderAccount() {
+  const box = $("#accountBox");
+  if (!sb) { box.classList.add("hidden"); return; }
+  box.classList.remove("hidden");
+  $("#accountText").textContent = session ? `${session.user.email}로 로그인됨 · 회의록이 계정에 저장돼요` : "로그인하면 받아쓰기·요약을 쓸 수 있고, 회의록이 계정에 저장돼요.";
+  $("#loginBtn").classList.toggle("hidden", !!session);
+  $("#logoutBtn").classList.toggle("hidden", !session);
+}
 
 // 녹음 조각을 IndexedDB에 계속 저장해서, 앱이 꺼져도 녹음을 살릴 수 있게 합니다.
 const idb = {
@@ -90,8 +219,13 @@ function show(view) {
   window.scrollTo(0, 0);
 }
 async function api(path, body, isForm = false) {
-  const res = await fetch(path, isForm ? { method: "POST", body } : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (sb && !session && !(await ensureLogin())) throw new Error("로그인이 필요해요");
+  const headers = isForm ? {} : { "Content-Type": "application/json" };
+  const token = await cloud.token();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(path, { method: "POST", headers, body: isForm ? body : JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && sb) { session = null; renderAccount(); }
   if (!res.ok) throw new Error(data.error || `요청 실패 (${res.status})`);
   return data;
 }
@@ -204,7 +338,7 @@ async function processSession(session, info) {
       duration: info.duration || duration || utterances.at(-1)?.end || 0,
       utterances, names: {}, analyses: {}, resumed: parts.length > 1,
     };
-    meetings.unshift(m); saveMeetings();
+    meetings.unshift(m); saveMeeting(m);
     await idb.clear(session); // 받아쓰기가 끝나면 음성은 기기에서도 지웁니다.
     if (active.get()?.session === session) active.clear();
     openMeeting(m.id);
@@ -273,7 +407,7 @@ $("#speakerChips").addEventListener("click", (e) => {
   const name = prompt(`${nameOf(current, spk)}의 이름`, current.names[spk] || "");
   if (name === null) return;
   current.names[spk] = name.trim();
-  saveMeetings(); renderTranscript();
+  saveMeeting(current); renderTranscript();
 });
 
 document.querySelectorAll(".mode").forEach((b) => b.addEventListener("click", () => analyze(b.dataset.mode)));
@@ -283,7 +417,7 @@ async function analyze(mode) {
   const anyViz = options.flowchart || options.chart || options.table;
   if (mode === "original" && !anyViz) {
     current.analyses.original = { analysis: null, options, at: Date.now() };
-    saveMeetings();
+    saveMeeting(current);
     return renderReport("original");
   }
   const btn = document.querySelector(`.mode[data-mode="${mode}"]`);
@@ -294,7 +428,7 @@ async function analyze(mode) {
     const { analysis } = await api("/api/analyze", { transcript: transcriptText(current), mode, options, recordedAt: fmtDate(current.recordedAt) });
     current.analyses[mode] = { analysis, options, at: Date.now() };
     if (analysis.title && !current.title) current.title = analysis.title;
-    saveMeetings();
+    saveMeeting(current);
     renderReport(mode);
   } catch (err) {
     toast(`분석 실패: ${err.message}`, 5000);
@@ -482,9 +616,9 @@ $("#historyList").addEventListener("click", (e) => {
   const open = e.target.closest("[data-open]")?.dataset.open;
   const del = e.target.closest("[data-del]")?.dataset.del;
   if (open) openMeeting(open);
-  if (del && confirm("이 기록을 삭제할까요?")) { meetings = meetings.filter((m) => m.id !== del); saveMeetings(); renderHistory(); }
+  if (del && confirm("이 기록을 삭제할까요?")) { deleteMeeting(del); renderHistory(); }
 });
-$("#historyBtn").addEventListener("click", () => { renderHistory(); show("historyView"); });
+$("#historyBtn").addEventListener("click", () => { renderHistory(); show("historyView"); cloud.pull(); });
 $("#homeBtn").addEventListener("click", () => { show("recView"); checkRecovery(); });
 
 // ---------- 설정 ----------
@@ -497,6 +631,14 @@ function openSettings() {
   $("#settings").showModal();
 }
 $("#settingsBtn").addEventListener("click", openSettings);
+$("#loginBtn").addEventListener("click", () => { $("#settings").close(); ensureLogin(); });
+$("#logoutBtn").addEventListener("click", async () => {
+  if (!confirm("로그아웃할까요? 이 기기에 있는 회의록은 지워지고, 계정에 저장된 회의록은 남아 있어요.")) return;
+  await sb.auth.signOut();
+  meetings = []; saveMeetings();
+  $("#settings").close();
+  toast("로그아웃했어요.");
+});
 $("#settings").addEventListener("close", () => {
   if ($("#settings").returnValue !== "ok") return;
   const f = $("#settingsForm");
@@ -535,9 +677,11 @@ async function init() {
     return;
   }
   setIdle();
+  await cloud.init();
   const firstRun = !ls.get("consented", false);
   await firstRunConsent();
   if (firstRun) await showBatteryGuide();
+  if (sb && !session) await ensureLogin(); // 처음 한 번만 로그인하면 이후엔 바로 녹음
 
   // 앱이 녹음 중에 끊겼다면: 3시간 안이면 같은 회의로 이어서 녹음, 아니면 복구 안내
   const a = active.get();

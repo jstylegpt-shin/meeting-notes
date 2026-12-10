@@ -1,5 +1,5 @@
 // 앱 화면만 캐시합니다. API 요청과 음성은 캐시하지 않습니다.
-const CACHE = "meeting-notes-v3";
+const CACHE = "meeting-notes-v4";
 const ASSETS = ["/", "/index.html", "/style.css", "/app.js", "/icon.svg", "/manifest.webmanifest", "/privacy.html", "/icon-192.png", "/icon-512.png"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS))));
 self.addEventListener("activate", (e) =>

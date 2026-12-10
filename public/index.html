@@ -105,6 +105,13 @@
   <dialog id="settings">
     <form method="dialog" id="settingsForm">
       <h3>설정</h3>
+      <div id="accountBox" class="hidden">
+        <h4>계정</h4>
+        <p id="accountText" class="small muted"></p>
+        <button type="button" id="loginBtn" class="btn small">로그인</button>
+        <button type="button" id="logoutBtn" class="btn small ghost">로그아웃</button>
+      </div>
+      <h4>녹음</h4>
       <label class="check"><input type="checkbox" name="autoStart" /> 앱을 열면 바로 녹음 시작</label>
       <label class="check"><input type="checkbox" name="keepAwake" /> 녹음 중 화면 꺼짐 방지</label>
       <button type="button" id="guideBtn" class="btn small ghost">녹음이 끊기지 않게 하는 방법</button>
@@ -117,6 +124,24 @@
         <button value="ok" class="btn primary">저장</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- 로그인 -->
+  <dialog id="loginDlg">
+    <div>
+      <h3>로그인</h3>
+      <p class="small muted">회의록이 계정에 저장돼서 폰과 PC 어디서나 볼 수 있어요. 비밀번호 없이 이메일로 로그인해요.</p>
+      <div id="loginStep1">
+        <label class="field">이메일 <input id="loginEmail" type="email" autocomplete="email" inputmode="email" placeholder="me@example.com" /></label>
+        <button type="button" id="loginSend" class="btn primary">로그인 메일 받기</button>
+      </div>
+      <div id="loginStep2" class="hidden">
+        <label class="field">메일로 받은 코드 <input id="loginCode" inputmode="numeric" autocomplete="one-time-code" maxlength="10" /></label>
+        <button type="button" id="loginVerify" class="btn primary">확인</button>
+      </div>
+      <p id="loginMsg" class="small"></p>
+      <div class="row end"><button type="button" id="loginLater" class="btn ghost">나중에 (녹음만 하기)</button></div>
+    </div>
   </dialog>
 
   <!-- 녹음 끊김 방지 안내 -->
