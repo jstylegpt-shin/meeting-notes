@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: meeting-notes
+    runtime: node
+    region: singapore
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /
+    envVars:
+      - key: ELEVENLABS_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: STT_MODEL
+        value: scribe_v2
+      - key: SUMMARY_MODEL
+        value: claude-opus-5-5

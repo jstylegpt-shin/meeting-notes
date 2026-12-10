@@ -1,0 +1,23 @@
+{
+  "name": "meeting-recorder-summary",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "회의 시간에 녹음하고 끝나면 요약해 주는 웹앱(PWA)",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.19.0",
+    "dotenv": "^18.0.10",
+    "express": "^5.3.0",
+    "ffmpeg-static": "^5.3.0",
+    "mermaid": "^11.17.2",
+    "multer": "^2.5.0",
+    "zod": "^4.6.7"
+  }
+}
