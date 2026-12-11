@@ -581,16 +581,31 @@ $("#notionBtn").addEventListener("click", async () => {
   }
 });
 
+// Claude 앱으로 바로 넘기기. 외부 앱이 Claude 아티팩트를 직접 만드는 공개 API는 없어서,
+// 아티팩트를 만들어 달라는 요청과 회의록을 함께 넘깁니다(입력창 미리 채우기 + 클립보드).
+const CLAUDE_PKG = "com.anthropic.claude";
+const isAndroid = /Android/i.test(navigator.userAgent);
+const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+function claudeLink(text) {
+  const q = encodeURIComponent(text);
+  const query = text.length <= 6000 ? `?q=${q}` : ""; // 너무 길면 클립보드로만 넘김
+  if (isAndroid) {
+    // 설치된 Claude 앱을 직접 지정해서 엽니다. 앱이 없으면 Play 스토어 설치 화면으로.
+    const fallback = encodeURIComponent(`https://play.google.com/store/apps/details?id=${CLAUDE_PKG}`);
+    return `intent://claude.ai/new${query}#Intent;scheme=https;package=${CLAUDE_PKG};S.browser_fallback_url=${fallback};end`;
+  }
+  return `https://claude.ai/new${query}`; // 아이폰·PC: 앱이 있으면 앱으로 열리는 링크
+}
 $("#claudeBtn").addEventListener("click", async () => {
-  const text = `아래 회의록으로 보기 좋은 아티팩트(한 페이지 웹 문서)를 만들어 줘. 플로우차트와 표, 그래프가 있으면 시각적으로 살려 줘.\n\n# ${reportTitle()}\n\n${reportMarkdown()}`;
-  try { await navigator.clipboard.writeText(text); } catch {}
-  const dlg = $("#claudeDlg");
-  dlg.showModal();
-  dlg.addEventListener("close", () => {
-    if (dlg.returnValue === "open") window.open("https://claude.ai/new", "_blank");
-    if (dlg.returnValue === "html") downloadHtml();
-  }, { once: true });
+  const text = `아래 회의록으로 보기 좋은 아티팩트(한 페이지 웹 문서)를 바로 만들어 줘. 플로우차트와 표, 그래프가 있으면 시각적으로 살려 줘.\n\n# ${reportTitle()}\n\n${reportMarkdown()}`;
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true; } catch {}
+  toast(copied ? "Claude를 열어요. 입력창이 비어 있으면 길게 눌러 붙여 넣고 보내 주세요." : "Claude를 열어요.", 5000);
+  const link = claudeLink(text);
+  if (isAndroid || isIOS) location.href = link;
+  else window.open(link, "_blank");
 });
+$("#htmlBtn").addEventListener("click", () => downloadHtml());
 
 function downloadHtml() {
   const css = [...document.styleSheets].flatMap((s) => { try { return [...s.cssRules].map((r) => r.cssText); } catch { return []; } }).join("\n");

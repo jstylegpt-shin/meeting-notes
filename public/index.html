@@ -78,6 +78,7 @@
             <button id="pdfBtn" class="btn">PDF</button>
             <button id="notionBtn" class="btn">노션</button>
             <button id="claudeBtn" class="btn">Claude 아티팩트</button>
+            <button id="htmlBtn" class="btn ghost">HTML</button>
           </div>
         </div>
       </div>
@@ -115,7 +116,7 @@
       <label class="check"><input type="checkbox" name="keepAwake" /> 녹음 중 화면 꺼짐 방지</label>
       <button type="button" id="guideBtn" class="btn small ghost">녹음이 끊기지 않게 하는 방법</button>
       <h4>노션 연결</h4>
-      <p class="muted small">노션 → 설정 → 연결 → 통합 개발에서 내부 통합을 만들고 토큰을 붙여 넣으세요. 저장할 페이지의 ··· → 연결에서 그 통합을 추가해야 해요. 토큰은 이 기기에만 저장돼요.</p>
+      <p class="muted small">① <a href="https://app.notion.com/developers/connections" target="_blank" rel="noopener">노션 개발자 연결 페이지</a>에서 New connection → 이름 입력 → API token 선택 → Create connection ② Configuration 탭의 API token을 복사해 아래에 붙여 넣기 ③ 회의록을 받을 노션 페이지 오른쪽 위 ··· → 연결(Connections) → 방금 만든 연결 추가 ④ 그 페이지 주소를 복사해 아래에 붙여 넣기. 토큰은 이 기기에만 저장돼요.</p>
       <label class="field">통합 토큰 <input name="notionToken" type="password" autocomplete="off" placeholder="ntn_..." /></label>
       <label class="field">저장할 페이지 주소 <input name="notionPage" placeholder="https://www.notion.so/..." /></label>
       <div class="row end">
@@ -170,17 +171,6 @@
   </dialog>
 
   <!-- Claude 아티팩트 안내 -->
-  <dialog id="claudeDlg">
-    <form method="dialog">
-      <h3>Claude 아티팩트로 만들기</h3>
-      <p>회의록을 클립보드에 복사했어요. Claude를 열고 붙여 넣으면 보기 좋은 아티팩트로 만들어 줘요.</p>
-      <p class="muted small">HTML 파일로 받아 Claude에 첨부해도 돼요.</p>
-      <div class="row end">
-        <button value="html" class="btn ghost" id="htmlDl">HTML 받기</button>
-        <button value="open" class="btn primary">Claude 열기</button>
-      </div>
-    </form>
-  </dialog>
 
   <div id="toast" class="toast hidden"></div>
   <script src="/app.js" type="module"></script>
