@@ -245,15 +245,25 @@ app.post("/api/notion", requireUser, async (req, res, next) => {
     if (!token || !parentPageId) throw httpError(400, "노션 토큰과 페이지 주소를 설정에서 입력해 주세요.");
     const pageId = extractNotionId(parentPageId);
     if (!pageId) throw httpError(400, "노션 페이지 주소에서 ID를 찾지 못했습니다.");
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      "Notion-Version": "2026-03-11",
+      "Content-Type": "application/json",
+    };
+    // 주소가 데이터베이스(표)면 그 데이터베이스에 행(페이지)으로, 일반 페이지면 하위 페이지로 저장합니다.
+    let parent = { type: "page_id", page_id: pageId };
+    const db = await fetch(`${NOTION_URL}/v1/databases/${pageId}`, { headers });
+    if (db.ok) {
+      const info = await db.json().catch(() => ({}));
+      const ds = info.data_sources?.[0]?.id;
+      if (ds) parent = { type: "data_source_id", data_source_id: ds };
+    }
     const r = await fetch(`${NOTION_URL}/v1/pages`, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${token}`,
-        "Notion-Version": "2026-03-11",
-        "Content-Type": "application/json",
-      },
+      headers,
       body: JSON.stringify({
-        parent: { type: "page_id", page_id: pageId },
+        parent,
+        // 제목 속성의 id는 페이지·데이터베이스 모두 "title"이라 이름이 '이름'이어도 그대로 씁니다.
         properties: { title: { title: [{ text: { content: String(title || "회의록").slice(0, 200) } }] } },
         markdown,
         markdown_version: "v2",
@@ -261,7 +271,7 @@ app.post("/api/notion", requireUser, async (req, res, next) => {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const hint = r.status === 404 ? " (페이지에서 ··· → 연결 → 통합을 추가했는지 확인해 주세요)" : "";
+      const hint = r.status === 404 ? " (페이지나 데이터베이스의 ··· → 연결에서 만든 연결을 추가했는지 확인해 주세요)" : "";
       throw httpError(502, `노션 저장 실패: ${data.message || r.statusText}${hint}`);
     }
     res.json({ url: data.url || null });
