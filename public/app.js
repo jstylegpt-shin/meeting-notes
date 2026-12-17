@@ -29,8 +29,10 @@ let sb = null;
 let session = null;
 const cloud = {
   async init() {
-    let cfg = {};
-    try { cfg = await (await fetch("/api/config")).json(); } catch {}
+    // 설정은 기기에 저장해 둔 것을 바로 쓰고, 서버에서 최신 값은 뒤에서 받아 둡니다.
+    // (서버가 자고 있어도 앱이 기다리지 않게)
+    const fresh = fetch("/api/config").then((r) => r.json()).then((c) => { ls.set("serverConfig", c); return c; }).catch(() => null);
+    let cfg = ls.get("serverConfig", null) || (await fresh) || {};
     if (!cfg.supabaseUrl) return;
     await loadScript("/vendor/supabase/supabase.js");
     sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, {
@@ -230,6 +232,17 @@ async function api(path, body, isForm = false) {
   return data;
 }
 
+// ---------- 서버 깨우기 ----------
+// 무료 서버는 15분 동안 요청이 없으면 잠들고, 깨는 데 20초 넘게 걸립니다.
+// 앱을 열 때 미리 깨우고, 녹음하는 동안 4분마다 신호를 보내 녹음이 끝났을 때 바로 받아쓰게 합니다.
+const wakeServer = () => fetch("/api/ping", { cache: "no-store" }).catch(() => {});
+let keepWarmTimer = null;
+function keepServerWarm(on) {
+  clearInterval(keepWarmTimer);
+  keepWarmTimer = on ? setInterval(wakeServer, 4 * 60 * 1000) : null;
+  if (on) wakeServer();
+}
+
 // ---------- 녹음 ----------
 let rec = null;
 const CHUNK_MS = 3000; // 3초마다 기기에 저장
@@ -269,6 +282,7 @@ async function startRecording(resume = null) {
     active.set({ session, part, elapsed: r.elapsed(), startedAt: r.firstStartedAt, lastAt: Date.now() });
   };
   recorder.start(CHUNK_MS);
+  keepServerWarm(true);
   active.set({ session, part, elapsed: r.elapsedBefore, startedAt: r.firstStartedAt, lastAt: Date.now() });
   await keepAwake();
   r.timer = setInterval(() => ($("#recTimer").textContent = fmtDur(r.elapsed())), 500);
@@ -308,6 +322,7 @@ async function stopRecording() {
   const r = rec;
   rec = null;
   clearInterval(r.timer);
+  keepServerWarm(false);
   await new Promise((ok) => { r.recorder.addEventListener("stop", ok, { once: true }); r.recorder.stop(); });
   await Promise.all(r.writes); // 마지막 조각까지 저장될 때까지 기다림
   r.stream.getTracks().forEach((t) => t.stop());
@@ -686,6 +701,7 @@ function firstRunConsent() {
 window.addEventListener("beforeunload", (e) => { if (rec) { e.preventDefault(); e.returnValue = ""; } });
 
 async function init() {
+  wakeServer(); // 화면이 뜨는 동안 서버를 미리 깨워 둠
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   if (!window.MediaRecorder || !navigator.mediaDevices?.getUserMedia) {
     setIdle("이 브라우저는 녹음을 지원하지 않아요. 크롬, 삼성 인터넷, 사파리 최신 버전을 써 주세요.");

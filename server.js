@@ -12,6 +12,7 @@ import { promisify } from "node:util";
 import ffmpegPath from "ffmpeg-static";
 import { createClient } from "@supabase/supabase-js";
 import { fileURLToPath } from "node:url";
+import { fetch as longFetch, Agent, FormData as UFormData } from "undici";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -22,7 +23,12 @@ const NOTION_URL = process.env.NOTION_BASE_URL || "https://api.notion.com";
 
 const app = express();
 app.use(express.json({ limit: "5mb" }));
+// 앱이 보낸 진짜 화면인지 서비스워커가 구분할 수 있게 표시합니다
+// (서버가 잠에서 깨는 동안 Render가 보여 주는 대기 화면을 앱 화면으로 저장하지 않기 위해).
+app.use((_req, res, next) => { res.setHeader("X-App", "meeting-notes"); next(); });
 app.use(express.static(path.join(here, "public")));
+// 앱을 열거나 녹음하는 동안 서버를 깨워 두는 용도. 아무 일도 하지 않습니다.
+app.get("/api/ping", (_req, res) => res.set("Cache-Control", "no-store").json({ ok: true }));
 // 플로우차트 그리기 라이브러리를 직접 제공(외부 CDN 없이 동작)
 app.use("/vendor/supabase", express.static(path.join(here, "node_modules/@supabase/supabase-js/dist/umd"), { maxAge: "7d" }));
 app.use("/vendor/mermaid", express.static(path.join(here, "node_modules/mermaid/dist"), { maxAge: "30d" }));
@@ -76,7 +82,7 @@ app.post("/api/transcribe", requireUser, upload.array("audio", 50), async (req, 
     if (!req.files?.length) throw httpError(400, "audio 파일이 없습니다.");
     if (!process.env.ELEVENLABS_API_KEY) throw httpError(503, "서버에 ELEVENLABS_API_KEY가 설정되지 않았습니다.");
     const audio = await mergeParts(req.files);
-    const fd = new FormData();
+    const fd = new UFormData();
     fd.append("model_id", STT_MODEL);
     fd.append("language_code", req.body.language || "ko");
     fd.append("diarize", "true");
@@ -84,11 +90,14 @@ app.post("/api/transcribe", requireUser, upload.array("audio", 50), async (req, 
     fd.append("timestamps_granularity", "word");
     fd.append("file", new Blob([audio.buffer], { type: audio.type }), audio.name);
 
-    const r = await fetch(`${ELEVEN_URL}/v1/speech-to-text`, {
+    const t0 = Date.now();
+    const r = await longFetch(`${ELEVEN_URL}/v1/speech-to-text`, {
       method: "POST",
       headers: { "xi-api-key": process.env.ELEVENLABS_API_KEY },
       body: fd,
+      dispatcher: sttAgent,
     });
+    console.log(`[transcribe] ${(audio.buffer.length / 1e6).toFixed(1)}MB, ${req.files.length}개 파일, 합치기 ${audio.ms}ms, 받아쓰기 ${Date.now() - t0}ms`);
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw httpError(502, `받아쓰기 실패: ${data?.detail?.message || data?.detail || r.statusText}`);
     res.json({ utterances: toUtterances(data.words || []), text: data.text || "" });
@@ -97,33 +106,52 @@ app.post("/api/transcribe", requireUser, upload.array("audio", 50), async (req, 
   }
 });
 
-// 앱이 끊겼다 이어서 녹음하면 파일이 여러 개(part)가 됩니다. ffmpeg로 하나로 이어 붙이고,
-// 갑자기 끊겨 끝부분이 손상된 파일도 이 과정에서 정상 파일로 바뀝니다.
-// 임시 파일은 변환 직후 지웁니다.
+// 긴 회의는 받아쓰기 결과가 5분 넘게 걸릴 수 있어 기본 제한시간(5분)을 늘립니다.
+const sttAgent = new Agent({ headersTimeout: 30 * 60 * 1000, bodyTimeout: 30 * 60 * 1000, connectTimeout: 30_000 });
+
+// 녹음 파일은 그대로 ElevenLabs로 보냅니다. 예전에는 서버에서 음성을 다시 인코딩했는데,
+// 무료 서버(CPU 0.15개)에서는 30분 녹음에 3분 넘게 걸려 가장 큰 지연 원인이었습니다.
+// 앱이 끊겼다 이어서 녹음해 파일이 여러 개(part)면, 다시 인코딩하지 않고 이어 붙이기만 합니다(몇 초).
+// 그게 안 될 때(손상된 파일 등)만 예전처럼 다시 인코딩합니다. 임시 파일은 직후 지웁니다.
 const run = promisify(execFile);
+const extOf = (f) => ((f.mimetype || "").includes("mp4") ? "m4a" : "webm");
 async function mergeParts(files) {
+  const t0 = Date.now();
+  if (files.length === 1) {
+    const f = files[0];
+    return { buffer: f.buffer, type: f.mimetype || "audio/webm", name: `meeting.${extOf(f)}`, ms: 0 };
+  }
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "mtg-"));
   try {
     const inputs = [];
     for (const [i, f] of files.entries()) {
-      const p = path.join(dir, `in${i}.${(f.mimetype || "").includes("mp4") ? "m4a" : "webm"}`);
+      const p = path.join(dir, `in${i}.${extOf(f)}`);
       await fs.writeFile(p, f.buffer);
       inputs.push(p);
+    }
+    const ext = extOf(files[0]);
+    const sameKind = files.every((f) => extOf(f) === ext);
+    if (sameKind) {
+      try {
+        const list = path.join(dir, "list.txt");
+        await fs.writeFile(list, inputs.map((p) => `file '${p}'`).join("\n"));
+        const out = path.join(dir, `out.${ext === "m4a" ? "m4a" : "webm"}`);
+        await run(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts+discardcorrupt",
+          "-f", "concat", "-safe", "0", "-i", list, "-vn", "-c", "copy", out], { timeout: 3 * 60 * 1000, maxBuffer: 10 * 1024 * 1024 });
+        const buffer = await fs.readFile(out);
+        if (buffer.length > 1000) return { buffer, type: ext === "m4a" ? "audio/mp4" : "audio/webm", name: path.basename(out), ms: Date.now() - t0 };
+      } catch (err) {
+        console.warn("[merge] 이어 붙이기 실패, 다시 인코딩합니다:", err.message);
+      }
     }
     const out = path.join(dir, "out.ogg");
     const args = ["-hide_banner", "-loglevel", "error", "-y", "-fflags", "+genpts+discardcorrupt"];
     for (const p of inputs) args.push("-err_detect", "ignore_err", "-i", p);
-    const n = inputs.length;
-    args.push("-filter_complex", `${inputs.map((_, i) => `[${i}:a]`).join("")}concat=n=${n}:v=0:a=1[a]`, "-map", "[a]",
-      "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "32k", out);
-    await run(ffmpegPath, args, { timeout: 10 * 60 * 1000, maxBuffer: 10 * 1024 * 1024 });
-    return { buffer: await fs.readFile(out), type: "audio/ogg", name: "meeting.ogg" };
+    args.push("-filter_complex", `${inputs.map((_, i) => `[${i}:a]`).join("")}concat=n=${inputs.length}:v=0:a=1[a]`, "-map", "[a]",
+      "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "24k", "-application", "voip", out);
+    await run(ffmpegPath, args, { timeout: 15 * 60 * 1000, maxBuffer: 10 * 1024 * 1024 });
+    return { buffer: await fs.readFile(out), type: "audio/ogg", name: "meeting.ogg", ms: Date.now() - t0 };
   } catch (err) {
-    // 변환이 안 되면 파일이 하나일 때만 원본 그대로 보냅니다.
-    if (files.length === 1) {
-      const f = files[0];
-      return { buffer: f.buffer, type: f.mimetype || "audio/webm", name: `meeting.${(f.mimetype || "").includes("mp4") ? "m4a" : "webm"}` };
-    }
     throw httpError(500, `녹음 파일을 합치지 못했습니다: ${err.message}`);
   } finally {
     fs.rm(dir, { recursive: true, force: true }).catch(() => {});
